@@ -86,7 +86,12 @@ export function prunePingHistory(db) {
   const before = db.pingEvents.length;
   db.pingEvents = db.pingEvents.filter((e) => e.ts >= cutoff);
   if (db.pingEvents.length !== before) console.log(`[pluto] история пингов: удалено ${before - db.pingEvents.length} записей старше ${HISTORY_DAYS} дн.`);
-  db.pingDaily = db.pingDaily.filter((d) => new Date(d.date + 'T23:59:59').getTime() >= cutoff);
+  // глубина суточной записи ровно HISTORY_DAYS календарных дней: удаляем всё,
+  // что старше (сегодня - 29 дней), включая записи с битой датой
+  const firstDay = dayOf(cutoff);
+  const beforeDaily = db.pingDaily.length;
+  db.pingDaily = db.pingDaily.filter((d) => typeof d?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && d.date >= firstDay);
+  if (db.pingDaily.length !== beforeDaily) console.log(`[pluto] история пингов: удалено ${beforeDaily - db.pingDaily.length} суточных записей глубже ${HISTORY_DAYS} дн.`);
 }
 
 /**
@@ -179,9 +184,24 @@ export function seedPingHistoryFromAgents(db) {
 }
 
 /**
- * Суточная агрегация: вызываеться периодически из планировщика опросов.
- * Для каждого устройства, замеченного за последние сутки, считает время в онлайне
- * по событиям смены состояния (с учётом текущего состояния на момент расчёта).
+ * Суточная агрегация («История активности»: какой IP — в какой день — сколько
+ * был онлайн в % от 24 часов; глубина хранения HISTORY_DAYS = 30 дней).
+ * Вызывается периодически из планировщика (каждые 10 минут + через 30 с после старта).
+ *
+ * Корректность расчёта:
+ *  • Процент считается ОТ ФАКТИЧЕСКОГО ОКНА СУТОК, а не от константы 24ч:
+ *    прошедшая часть сегодняшнего дня даёт 100%, если устройство было онлайн
+ *    всё это время (старая версия делила на полные сутки и сегодня никогда
+ *    не доходило до 100%).
+ *  • За вчерашний/сегодняшний день пишется запись для КАЖДОГО пингуемого
+ *    устройства (из agent.targets), даже если событий смены состояния нет:
+ *    состояние берётся из текущего alive (всегда онлайн → 100%, всегда
+ *    офлайн → 0%). Старая версия пропускала такие устройства целиком.
+ *  • Ложные нули за вчера больше не пишутся: если устройство появилось в
+ *    целях позже полночи, окно суточного расчёта начинается с момента его
+ *    первого наблюдения (firstTs), а не с полуночи.
+ *  • Окно роллапа расширяется до 48 часов, чтобы устройство, наблюдавшееся
+ *    только вчера (снятое с пинга сегодня), получило финальную запись за вчера.
  */
 export async function rollupPingDaily(db) {
   initPingHistory(db);
@@ -191,27 +211,40 @@ export async function rollupPingDaily(db) {
   const yesterday = dayOf(dayStart - 1);
   const yStart = new Date(yesterday + 'T00:00:00').getTime();
 
-  // Актуальные состояния всех пингуемых устройств из результатов агентов
-  const current = new Map(); // key -> {up, agentId, agentName, range, target, ip}
+  // Актуальные состояния всех пингуемых устройств из результатов агентов.
+  // Именно эта карта задаёт множество IP, за которые ведётся суточная запись.
+  const current = new Map(); // key -> {up, agentId, agentName, range, target, ip, firstTs}
   for (const a of db.agents || []) {
     for (const t of a.targets || []) {
       // ключ строится так же, как в recordPingState / seed (range = t.range || ''),
       // иначе current не совпадёт с ключами событий и агрегаты потеряются
       for (const r of t.results || []) {
-        const key = pingKey(a.id, t.range || '', r.ip);
+        const ip = r.ip || r.host || r.addr || '';
+        if (!ip) continue;
+        const key = pingKey(a.id, t.range || '', ip);
+        // firstTs — нижняя граница наблюдения: с какого момента мы вообще что-то
+        // знаем о состоянии устройства. Для онлайн — последний успешный пинг (раньше —
+        // состояние неизвестно), для офлайн — offlineSince. Но если у цели есть
+        // накопленная статистика (offlineDuration30d > 0 — устройство наблюдали
+        // раньше), считаем наблюдение идущим весь горизонт в 30 дней.
+        let firstTs = clampPingTs(!r.alive ? r.offlineSince : r.lastSuccess);
+        if ((r.offlineDuration30d || 0) > 0) firstTs = now - HISTORY_DAYS * DAY_MS;
+        const prev = current.get(key);
         current.set(key, {
           up: !!r.alive, agentId: a.id, agentName: hubNameOf(a),
-          range: t.range || '', target: t.name || t.target || '', ip: r.ip,
+          range: t.range || '', target: t.name || t.target || '', ip,
+          firstTs: prev ? Math.min(prev.firstTs, firstTs) : firstTs,
         });
       }
     }
   }
 
-  // Группировка событий по ключам (последние ~3 суток достаточно).
-  // Битые записи (пустая/нечисловая дата) пропускаем — они уже удалены санацией,
-  // но защита на этом уровне не даёт NaN-сравнениям сломать агрегацию.
+  // Группировка событий по ключам (окно 48ч + сутки запаса: пересчитываем и
+  // вчерашние финальные значения). Битые записи (пустая/нечисловая дата)
+  // пропускаем — они уже удалены санацией, но защита на этом уровне не даёт
+  // NaN-сравнениям сломать агрегацию.
   const byKey = new Map();
-  const scanFrom = yStart - 3 * DAY_MS;
+  const scanFrom = yStart - DAY_MS;
   for (const e of db.pingEvents) {
     if (!e || validTs(e.ts) == null) continue;
     if (e.ts < scanFrom) continue;
@@ -219,6 +252,16 @@ export async function rollupPingDaily(db) {
     byKey.get(e.key).push(e);
   }
   for (const list of byKey.values()) list.sort((x, y) => x.ts - y.ts);
+
+  /** Первое наблюдение по цели: min(firstTs из текущих целей, ts первого события). */
+  const firstSeenOf = (key) => {
+    // нижняя граница наблюдения не может быть позже первого записанного события
+    // (событие — доказательство того, что цель уже наблюдали в этот момент)
+    const ev = byKey.get(key)?.[0]?.ts;
+    const c = current.get(key)?.firstTs;
+    if (Number.isFinite(ev) && ev > 0) return Number.isFinite(c) ? Math.min(ev, c) : ev;
+    return Number.isFinite(c) && c > 0 && c <= now ? c : now;
+  };
 
   /** Время в онлайне (мс) внутри окна [from, to] по отсортированным событиям. */
   const onlineMsIn = (list, from, to, defaultUpAtFrom) => {
@@ -242,15 +285,19 @@ export async function rollupPingDaily(db) {
     return Math.max(0, Math.min(to - from, ms));
   };
 
-  const upsertDaily = (dateStr, meta, uptimeMs) => {
+  // Процент — ОТ ФАКТИЧЕСКОГО ОКНА (windowMs), а не от константы DAY_MS:
+  // прошедшая часть сегодняшнего дня корректно даёт до 100%.
+  const upsertDaily = (dateStr, meta, uptimeMs, windowMs) => {
     const rec = db.pingDaily.find((d) => d.date === dateStr && d.key === meta.key);
-    const pct = Math.round((uptimeMs / DAY_MS) * 1000) / 10;
+    const w = Math.max(1, Math.min(windowMs, DAY_MS));
+    const pct = Math.round((Math.min(uptimeMs, w) / w) * 1000) / 10;
     if (rec) {
-      rec.uptimeMs = uptimeMs; rec.uptimePct = pct; rec.downCount = countDown(rec.key, dateStr);
+      rec.uptimeMs = uptimeMs; rec.uptimePct = pct; rec.windowMs = w;
+      rec.downCount = countDown(meta.key, dateStr);
     } else {
       db.pingDaily.push({
         key: meta.key, date: dateStr, agentId: meta.agentId, agentName: meta.agentName,
-        target: meta.target, ip: meta.ip, uptimeMs, uptimePct: pct,
+        target: meta.target, ip: meta.ip, uptimeMs, uptimePct: pct, windowMs: w,
         downCount: countDown(meta.key, dateStr),
       });
     }
@@ -262,16 +309,37 @@ export async function rollupPingDaily(db) {
     return byKey.get(key)?.filter((ev) => !ev.up && ev.ts >= s && ev.ts < e).length || 0;
   };
 
-  for (const [key, list] of byKey.entries()) {
+  // Все цели, по которым ведётся запись: наблюдаемые сейчас + имевшие события
+  // за последние двое суток (снятые с пинга устройства получают финальную
+  // запись за вчера, после чего старые записи просто устаревают по prune).
+  const allKeys = new Set([...current.keys(), ...byKey.keys()]);
+
+  for (const key of allKeys) {
+    const list = byKey.get(key) || [];
     const meta = current.get(key) || list[list.length - 1];
     if (!meta) continue;
-    // вчера — финальный расчёт (только если за вчера есть события: иначе при
-    // пустой истории рисуются ложные нули доступности)
-    if (list.some((ev) => ev.ts >= yStart && ev.ts < yStart + DAY_MS)) {
-      upsertDaily(yesterday, { key, ...meta }, onlineMsIn(list, yStart, yStart + DAY_MS, false));
+    const m = { key, agentId: meta.agentId, agentName: meta.agentName, target: meta.target, ip: meta.ip };
+    const firstSeen = firstSeenOf(key);
+
+    // ── ВЧЕРА — финальная запись за полный день (24ч) ──
+    // Пишется, если хоть одно событие ИЛИ устройство наблюдалось вчера
+    // (устройство всегда онлайн → 100%, всегда офлайн → 0%). Если цель
+    // появилась позже полночи, окно начинается с момента наблюдения —
+    // иначе новый IP получал ложные 0% за «весь вчерашний день».
+    const yEnd = yStart + DAY_MS;
+    if (list.length || firstSeen < yEnd) {
+      const from = Math.max(yStart, Math.min(firstSeen, yEnd - 1));
+      const to = yEnd;
+      upsertDaily(yesterday, m, onlineMsIn(list, from, to, meta.up ?? false), to - from);
     }
-    // сегодня — промежуточный (обновляется при каждом роллапе)
-    upsertDaily(today, { key, ...meta }, onlineMsIn(list, dayStart, now, meta.up ?? false));
+
+    // ── СЕГОДНЯ — промежуточная запись, обновляется при каждом роллапе ──
+    // Окно: от полуночи (или от момента появления цели) до текущего момента.
+    const to = Math.max(now, dayStart + 1);
+    if (to > dayStart) {
+      const from = Math.max(dayStart, Math.min(firstSeen, to - 1));
+      upsertDaily(today, m, onlineMsIn(list, from, to, meta.up ?? false), to - from);
+    }
   }
 
   prunePingHistory(db);
@@ -297,7 +365,7 @@ export function queryPingHistory(db, { agentId, range, ip, days = HISTORY_DAYS }
     .sort((a, b) => b.ts - a.ts)
     .slice(0, 2000);
   const daily = db.pingDaily
-    .filter((d) => new Date(d.date + 'T23:59:59').getTime() >= cutoff)
+    .filter((d) => typeof d?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && d.date >= dayOf(cutoff))
     .filter((d) => (!agentId || d.agentId === agentId))
     .filter((d) => (range === undefined || range === null || d.target === range || d.key.includes('|' + (range || '') + '|')))
     .filter((d) => (!ip || d.ip === ip))
