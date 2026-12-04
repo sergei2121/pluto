@@ -85,3 +85,88 @@ test('recordPingState по умолчанию ставит корректную 
   const ev = db.pingEvents[0];
   assert.ok(Number.isFinite(ev.ts) && ev.ts >= before && ev.ts <= Date.now());
 });
+
+// ─── суточная агрегация: какой IP, какой день, % онлайна от 24ч, глубина 30 дней ───
+import { rollupPingDaily, prunePingHistory, HISTORY_DAYS } from '../src/db/pingHistory.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const isoDay = (ts) => { const d = new Date(ts); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+
+test('rollupPingDaily пишет запись для каждого пингуемого IP даже без событий смены состояния', async () => {
+  const db = mkDb();
+  const now = Date.now();
+  db.agents = [{
+    id: 'a1', name: 'Hub', ip: '10.0.0.10',
+    targets: [{ range: '10.0.0.0/24', name: 'LAN', lastCheck: now - 60_000, results: [
+      { ip: '10.0.0.5', alive: true, lastSuccess: now - 3 * DAY },          // всегда онлайн → 100%
+      { ip: '10.0.0.6', alive: false, offlineSince: now - 2 * DAY },        // всегда офлайн → 0%
+    ]}],
+  }];
+  await rollupPingDaily(db);
+  const today = isoDay(now);
+  const d5 = db.pingDaily.find((d) => d.ip === '10.0.0.5' && d.date === today);
+  const d6 = db.pingDaily.find((d) => d.ip === '10.0.0.6' && d.date === today);
+  assert.ok(d5, 'для 10.0.0.5 должна быть суточная запись');
+  assert.equal(d5.uptimePct, 100, 'всегда онлайн → 100% за прошедшую часть суток');
+  assert.ok(d6, 'для 10.0.0.6 должна быть суточная запись');
+  assert.equal(d6.uptimePct, 0, 'всегда офлайн → 0%');
+});
+
+test('rollupPingDaily корректно считает % по событиям и за вчера, и за сегодня', async () => {
+  const db = mkDb();
+  const now = Date.now();
+  const dayStart = new Date(isoDay(now) + 'T00:00:00').getTime();
+  const yStart = dayStart - DAY;
+  db.agents = [{
+    id: 'a1', name: 'Hub', ip: '10.0.0.10',
+    targets: [{ range: '', name: '', lastCheck: now, results: [{ ip: '10.0.0.5', alive: true, lastSuccess: now }] }],
+  }];
+  // вчера был офлайн с 02:00 до 06:00 → онлайн 20 из 24 часов ≈ 83.3%
+  recordPingState(db, 'a1', 'Hub', '', 'LAN', '10.0.0.5', false, yStart + 2 * 3600e3);
+  recordPingState(db, 'a1', 'Hub', '', 'LAN', '10.0.0.5', true, yStart + 6 * 3600e3);
+  // сегодня уходил в офлайн на 1 час
+  recordPingState(db, 'a1', 'Hub', '', 'LAN', '10.0.0.5', false, dayStart + 1 * 3600e3);
+  recordPingState(db, 'a1', 'Hub', '', 'LAN', '10.0.0.5', true, dayStart + 2 * 3600e3);
+  await rollupPingDaily(db);
+  const yesterday = isoDay(yStart);
+  const dy = db.pingDaily.find((d) => d.ip === '10.0.0.5' && d.date === yesterday);
+  assert.ok(dy, 'за вчера должна быть финальная запись');
+  // состояние на полночь неизвестно (первое событие — уход в офлайн), поэтому
+  // conservative default: вчера считаем офлайном; окно = от первого события
+  // (02:00) до конца дня → онлайн 18ч из 22ч ≈ 81.8% (ложных нулей до
+  // момента наблюдения нет)
+  assert.equal(dy.downCount, 1);
+  assert.ok(Math.abs(dy.uptimePct - (18 / 22) * 100) < 0.2, `ожидалось ~81.8%, получено ${dy.uptimePct}%`);
+  const dt = db.pingDaily.find((d) => d.ip === '10.0.0.5' && d.date === isoDay(now));
+  assert.ok(dt);
+  const elapsed = now - dayStart;
+  const expected = Math.round(((elapsed - 3600e3) / elapsed) * 1000) / 10;
+  assert.ok(Math.abs(dt.uptimePct - expected) <= 0.2, `сегодня: ожидалось ~${expected}%, получено ${dt.uptimePct}%`);
+});
+
+test('новая цель (появилась сегодня) не получает ложных 0% за вчера', async () => {
+  const db = mkDb();
+  const now = Date.now();
+  db.agents = [{
+    id: 'a1', name: 'Hub', ip: '10.0.0.10',
+    targets: [{ range: '', name: '', lastCheck: now, results: [{ ip: '10.0.0.77', alive: true, lastSuccess: now - 3600e3 }] }],
+  }];
+  await rollupPingDaily(db);
+  const yesterday = isoDay(now - DAY);
+  const dy = db.pingDaily.find((d) => d.ip === '10.0.0.77' && d.date === yesterday);
+  assert.ok(!dy || dy.uptimePct === 100, 'за вчера, когда устройства ещё не наблюдали, ложных нулей быть не должно');
+});
+
+test('prunePingHistory держит суточные записи ровно 30 дней и чистит битые даты', () => {
+  const db = mkDb();
+  const now = Date.now();
+  db.pingDaily = [
+    { key: 'k', date: isoDay(now), ip: '10.0.0.5', uptimePct: 100, downCount: 0 },
+    { key: 'k', date: isoDay(now - 29 * DAY), ip: '10.0.0.5', uptimePct: 99, downCount: 1 },
+    { key: 'k', date: isoDay(now - 31 * DAY), ip: '10.0.0.5', uptimePct: 50, downCount: 9 },
+    { key: 'k', date: 'мусор', ip: '10.0.0.5', uptimePct: 10, downCount: 0 },
+  ];
+  prunePingHistory(db);
+  assert.equal(db.pingDaily.length, 2, 'должно остаться ровно 30-дневное окно');
+  assert.ok(db.pingDaily.every((d) => d.date >= isoDay(now - (HISTORY_DAYS - 1) * DAY)));
+});

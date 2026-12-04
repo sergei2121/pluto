@@ -100,13 +100,14 @@ export interface PingHistoryEvent {
 /** Суточный агрегат доступности устройства. */
 export interface PingDailyRecord {
   key: string;
-  date: string;     // YYYY-MM-DD
+  date: string;     // YYYY-MM-DD (глубина записи — 30 дней)
   agentId: string;
   agentName: string;
   target: string;
-  ip: string;
-  uptimeMs: number;     // время в онлайне за сутки
-  uptimePct: number;    // % доступности за сутки
+  ip: string;       // какой IP
+  uptimeMs: number;     // время в онлайне за сутки (мс)
+  uptimePct: number;    // % онлайна за день (от фактического окна наблюдения)
+  windowMs?: number;    // фактическое окно суточного расчёта (<= 24ч)
   downCount: number;    // число уходов в офлайн за сутки
 }
 
