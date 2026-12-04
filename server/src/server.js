@@ -17,7 +17,7 @@ import { relayPing } from './lib/relay.js';
 import { checkAgentHardware } from './lib/lhm.js';
 import { expandTargets } from './lib/http.js';
 import { provisionAgent, AGENT_PORT_DEFAULT } from './lib/provision.js';
-import { initPingHistory, recordPingState, seedPingHistoryFromAgents, savePingEvents, rollupPingDaily, queryPingHistory, hubNameOf } from './db/pingHistory.js';
+import { initPingHistory, recordPingState, seedPingHistoryFromAgents, savePingEvents, rollupPingDaily, queryPingHistory, clearPingHistory, hubNameOf } from './db/pingHistory.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = '2.0.1';
@@ -941,6 +941,14 @@ const server = http.createServer(async (req, res) => {
         days: parseInt(q.get('days') || '30', 10),
       });
       return json(res, 200, r);
+    }
+
+    // ── полная очистка истории активности (события + суточные агрегаты, только админ) ──
+    if (p === '/api/ping-history/clear' && method === 'POST' && isAdmin) {
+      const removed = clearPingHistory(db);
+      await saveDb();
+      await pushEvent('warn', 'system', `История активности полностью очищена (админ: ${user.login}): событий ${removed.events}, суточных записей ${removed.daily}`);
+      return json(res, 200, { ok: true, ...removed });
     }
 
     if (p === '/api/auth/me') return json(res, 200, publicUser(user));

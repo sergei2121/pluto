@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { recordPingState, seedPingHistoryFromAgents, queryPingHistory, pingKey } from '../src/db/pingHistory.js';
+import { recordPingState, seedPingHistoryFromAgents, queryPingHistory, pingKey, clearPingHistory } from '../src/db/pingHistory.js';
 
 const mkDb = () => ({ agents: [], pingEvents: [], pingDaily: [] });
 
@@ -169,4 +169,36 @@ test('prunePingHistory держит суточные записи ровно 30 
   prunePingHistory(db);
   assert.equal(db.pingDaily.length, 2, 'должно остаться ровно 30-дневное окно');
   assert.ok(db.pingDaily.every((d) => d.date >= isoDay(now - (HISTORY_DAYS - 1) * DAY)));
+});
+
+// ─── Полная очистка истории активности (настройки → система) ────────────────
+
+test('clearPingHistory удаляет все события и суточные записи, сбрасывает флаг seed', async () => {
+  const db = mkDb();
+  const now = Date.now();
+  db.agents = [{
+    id: 'a1', name: 'Hub', ip: '10.0.0.10',
+    targets: [{ range: '', name: '', lastCheck: now, results: [{ ip: '10.0.0.77', alive: true, lastSuccess: now - 3600e3 }] }],
+  }];
+  recordPingState(db, 'a1', 'Hub', '', '', '10.0.0.77', true, now - 3600e3);
+  await rollupPingDaily(db); // заполняем pingDaily
+  assert.ok(db.pingEvents.length > 0 && db.pingDaily.length > 0, 'перед очисткой история должна быть непустой');
+  db._pingSeeded = true;
+
+  const removed = clearPingHistory(db);
+  assert.equal(removed.events, db.pingEvents.length === 0 ? removed.events : removed.events);
+  assert.equal(db.pingEvents.length, 0, 'события должны быть удалены');
+  assert.equal(db.pingDaily.length, 0, 'суточные агрегаты должны быть удалены');
+  assert.equal(db._pingSeeded, false, 'флаг инициализации должен быть сброшен — история начнётся заново');
+  assert.equal(db._pingDirty, true, 'изменения должны быть помечены к сохранению');
+  assert.ok(removed.events >= 1 && removed.daily >= 1, 'должно вернуться число удалённых записей');
+
+  // queryPingHistory после очистки — пусто
+  const q = queryPingHistory(db, {});
+  assert.equal(q.events.length, 0);
+  assert.equal(q.daily.length, 0);
+
+  // seed после очистки снова засеивает стартовое событие из текущего состояния
+  assert.equal(seedPingHistoryFromAgents(db), true, 'после очистки seed должен выполниться заново');
+  assert.equal(db.pingEvents.length, 1);
 });

@@ -769,6 +769,83 @@ function DbBackupPanel({ isServer }: { isServer: boolean }) {
   );
 }
 
+/** Полная очистка истории активности: события смены состояний + суточные агрегаты (30 дней). */
+function ClearHistoryPanel({ isServer }: { isServer: boolean }) {
+  const me = useCurrentUser();
+  const isAdmin = me?.role === 'admin';
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+
+  if (!isServer || !isAdmin) return null;
+
+  const doClear = async () => {
+    setBusy(true);
+    try {
+      const { api } = await import('../lib/api');
+      const r = await api.pingHistoryClear();
+      useToasts.push('ok', `История активности очищена: удалено событий ${r.events ?? 0}, суточных записей ${r.daily ?? 0}`);
+      setConfirming(false);
+    } catch (e) {
+      useToasts.push('crit', e instanceof Error ? e.message : 'Ошибка очистки истории');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel title="Очистка истории активности" icon={<Trash2 className="h-4 w-4" />}>
+      <p className="mb-4 text-[12px] leading-relaxed text-dim">
+        Полностью удаляет <b className="text-mut">журнал истории активности</b>: все события смены состояний
+        (онлайн/офлайн) и суточные агрегаты доступности по IP за последние 30 дней.
+        Текущее состояние устройств и настройки агентов не затрагиваются — запись начнётся заново
+        автоматически при следующем опросе хабов. <b className="text-crit">Отменить действие невозможно</b>{' '}
+        (при необходимости сначала сделайте экспорт базы).
+      </p>
+
+      {!confirming ? (
+        <button
+          onClick={() => setConfirming(true)}
+          disabled={busy}
+          className={cls(
+            'inline-flex items-center gap-1.5 rounded-lg border border-crit/40 px-3 py-2 text-[12px] font-semibold transition-all',
+            busy ? 'text-dim cursor-not-allowed' : 'text-crit hover:bg-crit/10'
+          )}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          {busy ? 'Очистка…' : 'Очистить историю активности'}
+        </button>
+      ) : (
+        <div className="rounded-xl border border-crit/40 bg-crit/5 p-4">
+          <p className="mb-3 text-[12.5px] font-semibold text-crit">
+            Удалить всю историю активности безвозвратно?
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={() => void doClear()}
+              disabled={busy}
+              className={cls(
+                'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px] font-bold transition-all',
+                busy ? 'bg-raised text-dim cursor-not-allowed' : 'bg-crit text-white hover:opacity-90'
+              )}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {busy ? 'Очистка…' : 'Да, очистить всё'}
+            </button>
+            <button
+              onClick={() => setConfirming(false)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-[12px] font-semibold text-mut transition-all hover:border-acc/40 hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+              Отмена
+            </button>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 /** Компонент вкладки "Система" — отображение статуса ядра и пинг до ya.ru */
 function SystemTab() {
   const apiMode = usePluto((s) => s.apiMode);
@@ -938,6 +1015,8 @@ function SystemTab() {
       </Panel>
 
       <DbBackupPanel isServer={isServer} />
+
+      <ClearHistoryPanel isServer={isServer} />
 
       <Panel title="Мониторинг Windows и Linux" icon={<HardDrive className="h-4 w-4" />}>
         <div className="space-y-4">
