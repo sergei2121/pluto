@@ -349,6 +349,24 @@ export async function rollupPingDaily(db) {
   db._pingDirty = false;
 }
 
+/**
+ * Полная очистка истории активности («Настройки → Система»): удаляет ВСЕ
+ * события смены состояний и все суточные агрегаты, а также сбрасывает флаг
+ * инициализации (_pingSeeded), чтобы при следующем опросе агентов история
+ * начала вестись заново со стартовых событий текущего состояния устройств.
+ * Текущие состояния целей (agent.targets / alive / offlineSince) НЕ трогаются.
+ * Возвращает количество удалённых записей { events, daily }.
+ */
+export function clearPingHistory(db) {
+  initPingHistory(db);
+  const removed = { events: (db.pingEvents || []).length, daily: (db.pingDaily || []).length };
+  db.pingEvents = [];
+  db.pingDaily = [];
+  db._pingSeeded = false; // журнал пуст — seed выполнится заново при первом опросе
+  db._pingDirty = true;
+  return removed;
+}
+
 /** Запрос истории: фильтры по агенту/диапазону/IP + период (дней). */
 export function queryPingHistory(db, { agentId, range, ip, days = HISTORY_DAYS }) {
   initPingHistory(db);

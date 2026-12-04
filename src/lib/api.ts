@@ -153,6 +153,8 @@ export const api = {
     return req<PingHistoryResponse>('GET', `/api/ping-history?${q.toString()}`);
   },
   pingHistoryDevices: () => req<{ devices: PingHistoryDevice[] }>('GET', '/api/ping-history/devices'),
+  /** Полная очистка истории активности (события + суточные агрегаты). Только админ. */
+  pingHistoryClear: () => req<{ ok: boolean; events: number; daily: number }>('POST', '/api/ping-history/clear'),
 
   // инвентаризация агента
   collectInventory: (id: string) => req<Agent>('POST', `/api/agents/${id}/inventory`),
