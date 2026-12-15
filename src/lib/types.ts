@@ -82,7 +82,7 @@ export interface RelayTargetResult {
   results?: RelayPingResult[];
 }
 
-// ─── История пингов (месячное хранение онлайн/офлайн) ────────────────────────
+// ─── История пингов (хранение онлайн/офлайн — 60 дней) ───────────────────────
 
 /** Событие смены состояния пингуемого устройства. */
 export interface PingHistoryEvent {
@@ -100,7 +100,7 @@ export interface PingHistoryEvent {
 /** Суточный агрегат доступности устройства. */
 export interface PingDailyRecord {
   key: string;
-  date: string;     // YYYY-MM-DD (глубина записи — 30 дней)
+  date: string;     // YYYY-MM-DD (глубина записи — 60 дней)
   agentId: string;
   agentName: string;
   target: string;
