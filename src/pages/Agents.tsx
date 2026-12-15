@@ -1,7 +1,7 @@
 // ─── PLUTO: relay-агенты (пинг через ПК + Glances) ──────────────────────────
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Plus, Star, Trash2, RefreshCw, Monitor, Search, BarChart3, Waves, Server, Activity,
+  Plus, Star, Trash2, RefreshCw, Monitor, Search, BarChart3, Waves, Server,
 } from 'lucide-react';
 import { Panel, StatusDot, Modal, Field, EmptyState } from '../components/ui';
 import { store, hasVideoSrvTag, useCurrentUser, usePluto, visibleAgents } from '../lib/store';
@@ -69,12 +69,12 @@ function AgentModal({ open, onClose, initial }: { open: boolean; onClose: () => 
     const bad = targets.find((t) => !isTarget(t.range));
     if (bad) return setErr(`Некорректная цель: «${bad.range}». Форматы: 10.0.0.5, список через запятую 10.0.0.5,10.0.0.77, 10.0.0.1-20, 10.0.0.0/24, 10.0.0.0/24:5,77,100`);
     // Телеметрия (glancesUrl/netdataUrl/telemetryUrl/telemetrySource) намеренно не отправляется —
-    // она перенесена в раздел «Мониторинг» и настраивается там.
+    // раздел «Мониторинг» удалён, телеметрия CPU/GPU/RAM/HDD больше не настраивается.
     const body = {
       name: name.trim(),
       ip: ip.trim(),
       relayUrl: relayUrl.trim(),
-      glancesUrl: '', // телеметрия настраивается в разделе «Мониторинг»
+      glancesUrl: '',
       pingTargets: targets,
       tags: selTags,
       statsView
@@ -98,7 +98,7 @@ function AgentModal({ open, onClose, initial }: { open: boolean; onClose: () => 
         </Field>
 
         <p className="rounded-lg border border-line/60 bg-raised/30 px-3 py-2 text-[11.5px] text-dim">
-          Телеметрия (CPU, температуры, диски) и её источник настраиваются в отдельной вкладке <span className="font-semibold text-mut">«Мониторинг»</span>.
+          Раздел «Мониторинг» (телеметрия CPU, температуры, диски) удалён из системы. Здесь настраиваются только пинги и цели.
         </p>
 
         {/* Динамические поля: цели для пинга с кастомными именами */}
@@ -237,9 +237,6 @@ function AgentCard({ a, onEdit }: { a: Agent; onEdit: (a: Agent) => void }) {
 
       <div className="mt-3 flex items-center justify-between font-mono text-[10.5px] text-dim">
         <span className="flex items-center gap-1.5"><StatusDot status={a.online ? 'up' : 'down'} />{a.online ? `в сети ${fmtUp(Date.now() - (a.onlineSince || Date.now()))}` : 'офлайн'}</span>
-        <button onClick={() => store.nav('monitoring', a.ip)} className="flex items-center gap-1 text-dim transition-colors hover:text-vio" title="Открыть телеметрию хаба во вкладке «Мониторинг»">
-          <Activity className="h-3 w-3" /> телеметрия
-        </button>
       </div>
     </div>
   );
@@ -301,8 +298,7 @@ export default function Agents() {
           </div>
         </div>
         <p className="mt-3 text-[12px] text-dim">
-          «Хабы» показывает только пинги: доступность хаба, диапазоны и количество IP под пингом. Вся телеметрия (CPU, температуры, диски, сеть) и её настройки — во вкладке{' '}
-          <button onClick={() => store.nav('monitoring')} className="font-semibold text-vio underline-offset-2 hover:underline">«Мониторинг»</button>.
+          «Хабы» показывает только пинги: доступность хаба, диапазоны и количество IP под пингом.
         </p>
       </Panel>
 
@@ -313,7 +309,7 @@ export default function Agents() {
             <Search className="h-3.5 w-3.5 text-dim" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Имя или IP…" className="w-44 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-dim/70" />
           </div>
-          <span className="text-[11.5px] text-dim">Агент = ПК с pluto-relay: пингует устройства внутри своей сети (VLAN/NAT). Телеметрия — во вкладке «Мониторинг».</span>
+          <span className="text-[11.5px] text-dim">Агент = ПК с pluto-relay: пингует устройства внутри своей сети (VLAN/NAT).</span>
         </div>
 
         {list.length === 0 ? (
