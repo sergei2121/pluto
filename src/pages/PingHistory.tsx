@@ -1,5 +1,5 @@
 // ─── PLUTO: история активности — журнал онлайн/офлайн устройств (60 дней) ────
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { History, Wifi, WifiOff, RefreshCw, Search, CalendarDays, ArrowDownCircle, ArrowUpCircle, Download, ChevronDown, ChevronRight, Server } from 'lucide-react';
 import { Panel, EmptyState, Seg } from '../components/ui';
 import { api } from '../lib/api';
@@ -289,21 +289,43 @@ export default function PingHistoryPage() {
 
   // ─── экспорт CSV: только агент, IP, время и событие онлайн/офлайн ──────────
   const [exporting, setExporting] = useState(false);
+  // актуальное значение поиска на момент клика (без пересоздания callback-а)
+  const qRef = useRef(q);
+  qRef.current = q;
 
   const exportCsv = useCallback(async () => {
     setExporting(true);
     try {
-      // при выбранном устройстве данные уже загружены; иначе тянем историю по всем
-      let evs = filteredEvents;
-      if (!sel) {
-        const hist = await api.pingHistory({ days: Number(days) });
-        evs = hist.events;
+      // ФИКС «пустого CSV»: раньше экспорт при выбранном устройстве брал события
+      // из состояния страницы, а они подгружались БЕЗ range/ip, если устройство
+      // было выбрано до завершения загрузки. Теперь данные для отчёта всегда
+      // запрашиваются у сервера заново — с фильтрами по выбранному устройству.
+      const selDev = sel ? devices.find((d) => devKey(d) === sel) : undefined;
+      const hist = await api.pingHistory({
+        days: Number(days),
+        agentId: selDev?.agentId,
+        range: selDev ? selDev.range : undefined,
+        ip: selDev?.ip,
+      });
+      let evs = hist.events;
+      // тот же текстовый фильтр поиска, что и в журнале на странице
+      const needle = qRef.current.trim().toLowerCase();
+      if (needle) {
+        evs = evs.filter((e) =>
+          (e.ip || '').toLowerCase().includes(needle) ||
+          (e.target || '').toLowerCase().includes(needle) ||
+          (e.agentName || '').toLowerCase().includes(needle));
       }
       const period = `${localDateStr(Date.now() - Number(days) * DAY_MS)}..${localDateStr(Date.now())}`;
       // строки журнала: агент | IP | время | событие (онлайн/офлайн) — без лишних полей
       const rows = [...evs]
         .sort((a, b) => a.ts - b.ts)
         .map((e) => [e.agentName, e.ip, fmtDateTime(e.ts), e.up ? 'онлайн' : 'офлайн']);
+      if (rows.length === 0) {
+        // не скачиваем пустой файл — подсказываем, где искать данные
+        useToasts.push('warn', `CSV не сформирован: за последние ${days} дней событий онлайн/офлайн не зафиксировано`);
+        return;
+      }
       downloadCsv(`pluto-activity-${period.replace('..', '_')}.csv`, ['Агент', 'IP', 'Время', 'Событие'], rows);
       useToasts.push('ok', `CSV-отчёт сформирован: ${rows.length} строк`);
     } catch (e) {
@@ -311,7 +333,7 @@ export default function PingHistoryPage() {
     } finally {
       setExporting(false);
     }
-  }, [days, filteredEvents, sel]);
+  }, [days, devices, sel]);
 
   return (
     <div className="space-y-4">
