@@ -270,12 +270,12 @@ export default function PingHistoryPage() {
     return map;
   }, [daily]);
 
+  // дни тепловой карты — по ЛОКАЛЬНОЙ дате (иначе последние сутки выпадали из сетки)
   const monthDates = useMemo(() => {
     const out: string[] = [];
     const n = Number(days);
     for (let i = n - 1; i >= 0; i--) {
-      const t = Date.now() - i * DAY_MS;
-      out.push(new Date(t).toISOString().slice(0, 10));
+      out.push(localDateStr(Date.now() - i * DAY_MS));
     }
     return out;
   }, [days]);
