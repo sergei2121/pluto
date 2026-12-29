@@ -1,10 +1,10 @@
-// ─── PLUTO: месячная история пингов (устройства онлайн/офлайн) ──────────────
+// ─── PLUTO: история пингов (устройства онлайн/офлайн) ───────────────────────
 // Хранит события смены состояния (up/down) для устройств, пингуемых агентами,
-// и суточные агрегаты доступности за последние 30 дней.
+// и суточные агрегаты доступности за последние 60 дней.
 import { saveDb } from '../lib.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const HISTORY_DAYS = 30;             // глубина хранения — месяц
+export const HISTORY_DAYS = 60;             // глубина хранения — 60 дней
 const MAX_EVENTS_PER_TARGET = 5000;         // защита от разрастания db.json
 
 /** Ключ цели: агент + диапазон/имя + IP устройства. */
@@ -79,7 +79,7 @@ export function initPingHistory(db) {
   prunePingHistory(db);
 }
 
-/** Удаляет события и суточные агрегаты старше месяца (битые даты — во время санации). */
+/** Удаляет события и суточные агрегаты старше HISTORY_DAYS дней (битые даты — во время санации). */
 export function prunePingHistory(db) {
   sanitizePingEvents(db);
   const cutoff = Date.now() - HISTORY_DAYS * DAY_MS;
@@ -185,7 +185,7 @@ export function seedPingHistoryFromAgents(db) {
 
 /**
  * Суточная агрегация («История активности»: какой IP — в какой день — сколько
- * был онлайн в % от 24 часов; глубина хранения HISTORY_DAYS = 30 дней).
+ * был онлайн в % от 24 часов; глубина хранения HISTORY_DAYS = 60 дней).
  * Вызывается периодически из планировщика (каждые 10 минут + через 30 с после старта).
  *
  * Корректность расчёта:
@@ -226,7 +226,7 @@ export async function rollupPingDaily(db) {
         // знаем о состоянии устройства. Для онлайн — последний успешный пинг (раньше —
         // состояние неизвестно), для офлайн — offlineSince. Но если у цели есть
         // накопленная статистика (offlineDuration30d > 0 — устройство наблюдали
-        // раньше), считаем наблюдение идущим весь горизонт в 30 дней.
+        // раньше), считаем наблюдение идущим на весь горизонт хранения истории.
         let firstTs = clampPingTs(!r.alive ? r.offlineSince : r.lastSuccess);
         if ((r.offlineDuration30d || 0) > 0) firstTs = now - HISTORY_DAYS * DAY_MS;
         const prev = current.get(key);
@@ -381,7 +381,7 @@ export function queryPingHistory(db, { agentId, range, ip, days = HISTORY_DAYS }
     .filter((e) => (range === undefined || range === null || e.range === range))
     .filter((e) => (!ip || e.ip === ip))
     .sort((a, b) => b.ts - a.ts)
-    .slice(0, 2000);
+    .slice(0, 10000); // лимит выдачи: при глубине 60 дней журнал не должен обрезаться на середине периода
   const daily = db.pingDaily
     .filter((d) => typeof d?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && d.date >= dayOf(cutoff))
     .filter((d) => (!agentId || d.agentId === agentId))

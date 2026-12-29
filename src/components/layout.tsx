@@ -132,7 +132,7 @@ const TITLES: Record<Route, string> = {
   devices: 'Устройства',
   agents: 'Хабы и локальные сети',
   'agent-pings': 'Активность хабов · локальные устройства',
-  'ping-history': 'История активности · месяц онлайн/офлайн',
+  'ping-history': 'История активности · журнал онлайн/офлайн (60 дней)',
   'network-map': 'Карта сети',
   'srv-map': 'Карта VideoSRV',
   'stats-bars': 'VideoSRV · Glances',

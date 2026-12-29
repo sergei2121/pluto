@@ -1,4 +1,4 @@
-// ─── PLUTO: история пингов — месячный журнал онлайн/офлайн устройств ────────
+// ─── PLUTO: история активности — журнал онлайн/офлайн устройств (60 дней) ────
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { History, Wifi, WifiOff, RefreshCw, Search, CalendarDays, ArrowDownCircle, ArrowUpCircle, Download, ChevronDown, ChevronRight, Server } from 'lucide-react';
 import { Panel, EmptyState, Seg } from '../components/ui';
@@ -51,14 +51,23 @@ function fmtTime(ts: number): string {
   return s === '—' ? '—' : s.slice(11);
 }
 
+/** Длительность в человекочитаемом виде: «1д 2ч», «3ч 5м», «7м»; <1м — «<1м». */
 function fmtDuration(ms: number): string {
-  if (!ms || ms <= 0) return '0м';
+  if (!ms || ms <= 0) return '<1м';
   const min = Math.floor(ms / 60000);
   const h = Math.floor(min / 60);
   const d = Math.floor(h / 24);
   if (d > 0) return `${d}д ${h % 24}ч`;
   if (h > 0) return `${h}ч ${min % 60}м`;
   return `${min}м`;
+}
+
+/** Короткая дата для заголовков дней ленты: «сегодня», «вчера» или «дд.мм». */
+function fmtDayLabel(iso: string): string {
+  if (iso === localDateStr(Date.now())) return 'Сегодня';
+  if (iso === localDateStr(Date.now() - DAY_MS)) return 'Вчера';
+  const [y, m, dd] = iso.split('-');
+  return `${dd}.${m}.${y}`;
 }
 
 function fmtDate(iso: string): string {
@@ -82,7 +91,7 @@ export default function PingHistoryPage() {
   const [devices, setDevices] = useState<PingHistoryDevice[]>([]);
   const [events, setEvents] = useState<PingHistoryEvent[]>([]);
   const [daily, setDaily] = useState<PingDailyRecord[]>([]);
-  const [days, setDays] = useState<'7' | '30'>('30');
+  const [days, setDays] = useState<'7' | '30' | '60'>('30');
   const [sel, setSel] = useState<string>(''); // выбранный ключ устройства ('' — все)
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
@@ -185,19 +194,23 @@ export default function PingHistoryPage() {
     return events.filter((e) => e.ip.toLowerCase().includes(needle) || e.target.toLowerCase().includes(needle) || e.agentName.toLowerCase().includes(needle));
   }, [events, q]);
 
-  // события по дням (для ленты)
+  // события по дням (для ленты); день берётся по ЛОКАЛЬНОЙ дате (как и заголовки
+  // «Сегодня/Вчера»), иначе ночные события смещались на сутки вперёд из-за UTC
   const eventsByDay = useMemo(() => {
     const map = new Map<string, PingHistoryEvent[]>();
     for (const e of filteredEvents) {
-      const key = new Date(e.ts).toISOString().slice(0, 10);
+      const key = localDateStr(e.ts);
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(e);
     }
     return [...map.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
   }, [filteredEvents]);
 
-  // лента событий: внутри дня группируем по хабам, хабы сворачиваются по клику
+  // события по дням (для ленты) + длительность предыдущего состояния:
+  // «офлайн» = сколько устройство пробыло в офлайне до этого восстановления,
+  // «онлайн» = сколько пробыло в онлайне до этого отключения
   const dayHubs = useMemo(() => {
+    type Row = { e: PingHistoryEvent; prevDurMs: number | null };
     return eventsByDay.map(([dateStr, list]) => {
       const byHub = new Map<string, PingHistoryEvent[]>();
       for (const e of list) {
@@ -208,11 +221,28 @@ export default function PingHistoryPage() {
         byHub.get(hk)!.push(e);
       }
       const hubs = [...byHub.entries()]
-        .map(([hubKey, evs]) => ({ hubKey, agentName: evs[0]?.agentName || '', evs, downs: evs.filter((e) => !e.up).length }))
+        .map(([hubKey, evs]) => {
+          const sorted = [...evs].sort((a, b) => a.ts - b.ts);
+          // полная хронология по цели (без фильтра по дню) — чтобы длительность
+          // считалась и когда предыдущее событие было вчера/раньше
+          const rows: Row[] = sorted.map((e) => {
+            let prevTs: number | null = null;
+            for (const x of events) {
+              if (x.key === e.key && x.ts < e.ts && (prevTs == null || x.ts > prevTs)) prevTs = x.ts;
+            }
+            return { e, prevDurMs: prevTs != null ? e.ts - prevTs : null };
+          });
+          return {
+            hubKey,
+            agentName: sorted[0]?.agentName || '',
+            rows,
+            downs: sorted.filter((e) => !e.up).length,
+          };
+        })
         .sort((a, b) => a.agentName.localeCompare(b.agentName));
       return { dateStr, hubs };
     });
-  }, [eventsByDay]);
+  }, [eventsByDay, events]);
   const [openDays, setOpenDays] = useState<Set<string>>(new Set());
   const toggleDay = (d: string) => {
     setOpenDays((prev) => {
@@ -240,12 +270,12 @@ export default function PingHistoryPage() {
     return map;
   }, [daily]);
 
+  // дни тепловой карты — по ЛОКАЛЬНОЙ дате (иначе последние сутки выпадали из сетки)
   const monthDates = useMemo(() => {
     const out: string[] = [];
     const n = Number(days);
     for (let i = n - 1; i >= 0; i--) {
-      const t = Date.now() - i * DAY_MS;
-      out.push(new Date(t).toISOString().slice(0, 10));
+      out.push(localDateStr(Date.now() - i * DAY_MS));
     }
     return out;
   }, [days]);
@@ -257,7 +287,7 @@ export default function PingHistoryPage() {
     return { down, up };
   }, [filteredEvents]);
 
-  // ─── экспорт CSV: все входящие данные с учётом текущих фильтров ───────────
+  // ─── экспорт CSV: только агент, IP, время и событие онлайн/офлайн ──────────
   const [exporting, setExporting] = useState(false);
 
   const exportCsv = useCallback(async () => {
@@ -265,51 +295,32 @@ export default function PingHistoryPage() {
     try {
       // при выбранном устройстве данные уже загружены; иначе тянем историю по всем
       let evs = filteredEvents;
-      let dailies = daily;
       if (!sel) {
         const hist = await api.pingHistory({ days: Number(days) });
         evs = hist.events;
-        dailies = hist.daily;
       }
       const period = `${localDateStr(Date.now() - Number(days) * DAY_MS)}..${localDateStr(Date.now())}`;
-      const rows: unknown[][] = [];
-
-      // 1) события смены состояния (журнал онлайн/офлайн)
-      for (const e of [...evs].sort((a, b) => a.ts - b.ts)) {
-        rows.push(['event', '', e.ts, fmtDateTime(e.ts), e.agentName, e.range, e.target, e.ip, e.up ? 'online' : 'offline', '', '', '']);
-      }
-
-      // 2) суточные агрегаты доступности
-      for (const d of [...dailies].sort((a, b) => (a.date < b.date ? -1 : 1))) {
-        rows.push(['daily', d.date, '', '', d.agentName, '', d.target, d.ip, '', d.uptimePct, d.uptimeMs, d.downCount]);
-      }
-
-      // 3) текущее состояние устройств (для выбранных диапазонов дат)
-      for (const dv of devices) {
-        if (sel && devKey(dv) !== sel) continue;
-        const needle = q.trim().toLowerCase();
-        if (needle && !dv.ip.toLowerCase().includes(needle) && !dv.target.toLowerCase().includes(needle) && !dv.agentName.toLowerCase().includes(needle)) continue;
-        rows.push(['device', '', Date.now(), '', dv.agentName, dv.range, dv.target, dv.ip, dv.alive ? 'online' : 'offline', '', dv.latency ?? '', dv.offlineSince ?? '']);
-      }
-
-      const head = ['type', 'date', 'timestamp', 'datetime', 'agent', 'range', 'target', 'ip', 'state', 'uptime_pct', 'value_ms', 'down_count'];
-      downloadCsv(`pluto-ping-history-${period.replace('..', '_')}.csv`, head, rows);
+      // строки журнала: агент | IP | время | событие (онлайн/офлайн) — без лишних полей
+      const rows = [...evs]
+        .sort((a, b) => a.ts - b.ts)
+        .map((e) => [e.agentName, e.ip, fmtDateTime(e.ts), e.up ? 'онлайн' : 'офлайн']);
+      downloadCsv(`pluto-activity-${period.replace('..', '_')}.csv`, ['Агент', 'IP', 'Время', 'Событие'], rows);
       useToasts.push('ok', `CSV-отчёт сформирован: ${rows.length} строк`);
     } catch (e) {
       useToasts.push('crit', e instanceof Error ? `Ошибка экспорта: ${e.message}` : 'Не удалось сформировать CSV-отчёт');
     } finally {
       setExporting(false);
     }
-  }, [daily, days, devices, filteredEvents, q, sel]);
+  }, [days, filteredEvents, sel]);
 
   return (
     <div className="space-y-4">
       {/* Панель фильтров */}
-      <Panel title="История активности · месяц" icon={<History className="h-4 w-4 text-vio" />} delay={0}
+      <Panel title="История активности · журнал онлайн/офлайн" icon={<History className="h-4 w-4 text-vio" />} delay={0}
         right={
           <div className="flex items-center gap-2">
-            <Seg options={[{ v: '7', label: '7 дней' }, { v: '30', label: '30 дней' }]} value={days} onChange={(v) => { setDays(v as '7' | '30'); setSel(''); }} />
-            <button onClick={() => void exportCsv()} disabled={exporting} title="Скачать CSV-отчёт со всеми данными (события, суточная доступность, текущее состояние)"
+            <Seg options={[{ v: '7', label: '7 дней' }, { v: '30', label: '30 дней' }, { v: '60', label: '60 дней' }]} value={days} onChange={(v) => { setDays(v as '7' | '30' | '60'); setSel(''); }} />
+            <button onClick={() => void exportCsv()} disabled={exporting} title="Скачать CSV-отчёт (агент, IP, время, событие онлайн/офлайн)"
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-raised/50 px-3 py-1.5 text-[12px] font-bold text-mut transition-all hover:border-vio/50 hover:text-ink disabled:opacity-50">
               <Download className={cls('h-3.5 w-3.5', exporting && 'animate-pulse')} /> CSV
             </button>
@@ -538,9 +549,9 @@ export default function PingHistoryPage() {
                 <EmptyState icon={<History className="h-6 w-6" />} title="Событий нет"
                   text={`За последние ${days} дней изменений состояния не зафиксировано — все устройства стабильны.`} />
               ) : (
-                <div className="max-h-[400px] space-y-3 overflow-y-auto scroll-thin pr-1">
+                <div className="max-h-[560px] space-y-3 overflow-y-auto scroll-thin pr-1">
                   {dayHubs.map(({ dateStr, hubs }) => {
-                    const dayTotal = hubs.reduce((n, h) => n + h.evs.length, 0);
+                    const dayTotal = hubs.reduce((n, h) => n + h.rows.length, 0);
                     // по умолчанию раскрыт только первый (самый свежий) день; при поиске — все дни с совпадениями
                     const dayOpen = searchActive || openDays.has(dateStr) || (!openDays.size && dateStr === dayHubs[0]?.dateStr);
                     return (
@@ -555,12 +566,12 @@ export default function PingHistoryPage() {
                               ? <ChevronDown className="h-4 w-4" />
                               : <ChevronRight className="h-4 w-4" />}
                           </span>
-                          {fmtDate(dateStr)}
+                          {fmtDayLabel(dateStr)}
                           <span className="font-normal normal-case text-dim/70">· {dayTotal} событ.</span>
                         </button>
                         {dayOpen && (
                           <div className="space-y-1.5 border-l border-line/50 pl-2">
-                            {hubs.map(({ hubKey, agentName, evs, downs }) => {
+                            {hubs.map(({ hubKey, agentName, rows, downs }) => {
                               const hdKey = `${dateStr}|${hubKey}`;
                               const hdOpen = searchActive || openHubDays.has(hdKey);
                               return (
@@ -580,11 +591,11 @@ export default function PingHistoryPage() {
                                     <Server className="h-3 w-3 shrink-0" />
                                     <span className="min-w-0 flex-1 truncate font-mono text-[10px] font-bold uppercase tracking-wider">{agentName}</span>
                                     {downs > 0 && <span className="shrink-0 rounded bg-crit/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-crit">↓{downs}</span>}
-                                    <span className="shrink-0 font-mono text-[9px] text-dim">{evs.length}</span>
+                                    <span className="shrink-0 font-mono text-[9px] text-dim">{rows.length}</span>
                                   </button>
                                   {hdOpen && (
                                     <div className="ml-4 mt-0.5 space-y-1 border-l border-line/40 pl-2">
-                                      {evs.map((e) => (
+                                      {rows.map(({ e, prevDurMs }) => (
                                         <div key={e.id} className="flex items-center gap-2.5 rounded-md border border-line/40 bg-raised/30 px-3 py-1.5">
                                           {e.up
                                             ? <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-ok" />
@@ -595,6 +606,13 @@ export default function PingHistoryPage() {
                                           <span className="ml-auto shrink-0 font-mono text-[10px] text-dim">
                                             {new Date(e.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                                           </span>
+                                          {/* сколько устройство пробыло в предыдущем состоянии до этого перехода */}
+                                          {prevDurMs != null && (
+                                            <span className="hidden shrink-0 rounded bg-raised/70 px-1.5 py-0.5 font-mono text-[9px] text-mut md:inline"
+                                              title={`Перед этим событие: ${e.up ? 'офлайн' : 'онлайн'} ${fmtDuration(prevDurMs)}`}>
+                                              {e.up ? 'офлайн' : 'онлайн'} {fmtDuration(prevDurMs)}
+                                            </span>
+                                          )}
                                           <span className={cls('shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase', e.up ? 'bg-ok/15 text-ok' : 'bg-crit/15 text-crit')}>
                                             {e.up ? 'онлайн' : 'офлайн'}
                                           </span>

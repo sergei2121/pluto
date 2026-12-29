@@ -143,7 +143,7 @@ export const api = {
   // SLA
   sla: (days: number) => req<SlaRow[]>('GET', `/api/sla?days=${days}`),
 
-  // история пингов (месячная: онлайн/офлайн устройств через агентов)
+  // история пингов (онлайн/офлайн устройств через агентов, глубина — 60 дней)
   pingHistory: (f: { agentId?: string; range?: string; ip?: string; days?: number }) => {
     const q = new URLSearchParams();
     if (f.agentId) q.set('agentId', f.agentId);
